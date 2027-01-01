@@ -6,6 +6,7 @@ import jakarta.persistence.AttributeConverter;
 import javax.crypto.Cipher;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Base64;
 
@@ -34,7 +35,7 @@ public abstract class AESEncryptionConverter<X> implements AttributeConverter<X,
             GCMParameterSpec spec = new GCMParameterSpec(TAG_LENGTH, iv);
             cipher.init(Cipher.ENCRYPT_MODE, key, spec);
 
-            byte[] cipherText = cipher.doFinal(plainText.getBytes());
+            byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
 
             // Store IV + CipherText in Base64
             byte[] ivAndCipherText = new byte[IV_LENGTH + cipherText.length];
@@ -66,7 +67,7 @@ public abstract class AESEncryptionConverter<X> implements AttributeConverter<X,
             cipher.init(Cipher.DECRYPT_MODE, key, spec);
 
             byte[] plainText = cipher.doFinal(cipherText);
-            return convertStringToEntityAttribute(new String(plainText));
+            return convertStringToEntityAttribute(new String(plainText, StandardCharsets.UTF_8));
         } catch (Exception e) {
             throw new IllegalStateException("Could not decrypt data", e);
         }

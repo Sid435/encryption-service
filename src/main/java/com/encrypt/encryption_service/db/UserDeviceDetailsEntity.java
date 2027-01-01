@@ -22,8 +22,10 @@ public class UserDeviceDetailsEntity {
     private String deviceToken;
     private LocalDateTime lastLoginTime;
     @Lob
+    @ToString.Exclude
     private String userAccessToken;
     @Lob
+    @ToString.Exclude
     private String userRefreshToken;
 
     @ManyToOne(fetch = FetchType.LAZY)

@@ -1,138 +1,141 @@
 package com.encrypt.encryption_service.service;
 
 import com.encrypt.encryption_service.db.Keys;
-import com.encrypt.encryption_service.db.UserDeviceDetailsEntity;
+import com.encrypt.encryption_service.db.Role;
 import com.encrypt.encryption_service.db.UserEntity;
-import com.encrypt.encryption_service.dto.request.UserOffBoardRequest;
+import com.encrypt.encryption_service.dto.request.UserLoginRequest;
 import com.encrypt.encryption_service.dto.request.UserOnboardRequest;
 import com.encrypt.encryption_service.dto.response.AuthenticationResponse;
 import com.encrypt.encryption_service.dto.response.UserDetailsResponse;
 import com.encrypt.encryption_service.dto.response.UserOffBoardResponse;
 import com.encrypt.encryption_service.dto.response.UserOnboardResponse;
+import com.encrypt.encryption_service.exception.ApiException;
 import com.encrypt.encryption_service.repository.KeysRepository;
-import com.encrypt.encryption_service.repository.UserDeviceDetailsRepository;
 import com.encrypt.encryption_service.repository.UserRepository;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.time.LocalDateTime;
-import java.util.*;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
+import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
+import java.util.UUID;
 
 @Service
-@Slf4j
-@AllArgsConstructor
 public class UserService {
+
+    private static final int BCRYPT_MAX_BYTES = 72;
 
     private final UserRepository userRepository;
     private final AuthService authService;
-    private final JwtService jwtService;
     private final PasswordEncoderService passwordEncoderService;
     private final KeysRepository keysRepository;
-    private final UserDeviceDetailsRepository deviceDetailsRepository;
+    private final String dummyPasswordHash;
 
-    public UserOnboardResponse signIn(UserOnboardRequest userOnboardRequest) throws Exception {
-        Optional<UserEntity> user = userRepository.getUserByEmail(userOnboardRequest.getEmail());
-
-        boolean f = user.isPresent();
-
-        UUID uuid = UUID.randomUUID();
-        String userId = uuid.toString() + System.currentTimeMillis()/1000;
-        Map<String, String> keyMap = generateUserRSAKey();
-        String publicKey = keyMap.get("publicKey");
-        String privateKey = keyMap.get("privateKey");
-        UserEntity userEntity = f ? user.get() : UserEntity.builder()
-                .userId(userId)
-                .email(userOnboardRequest.getEmail())
-                .publicKey(publicKey)
-                .password(passwordEncoderService.encodePass(userOnboardRequest.getPassword())) // TODO: Encode
-                .build();
-
-        userRepository.save(userEntity);
-
-        Keys keys = Keys.builder()
-                .user(userEntity)
-                .privateKey(privateKey)
-                .build();
-        keysRepository.save(keys);
-
-
-        AuthenticationResponse authenticationResponse = authService.register(userEntity);
-        UserDeviceDetailsEntity detailsEntity = UserDeviceDetailsEntity.builder()
-                .userAccessToken(jwtService.getHashedTokenValue(authenticationResponse.getAccessToken()))
-                .userRefreshToken(jwtService.getHashedTokenValue(authenticationResponse.getRefreshToken()))
-                .deviceToken(userId.substring(0, 5))
-                .user(userEntity)
-                .lastLoginTime(LocalDateTime.now())
-                .build();
-
-        deviceDetailsRepository.save(detailsEntity);
-        return UserOnboardResponse.builder()
-                .userId(userId)
-                .accessToken(authenticationResponse.getAccessToken())
-                .refreshToken(authenticationResponse.getRefreshToken())
-                .build();
-    }
-    public Boolean validateToken(String token) {
-        String subject = jwtService.extractAccessTokenSubject(token);
-        Optional<UserEntity> byEmail = userRepository.getUserByEmail(subject.toLowerCase());
-        UserEntity idExists = byEmail.orElse(null);
-        if (idExists == null) {
-            return false;
-        }
-        return jwtService.isValidAccessToken(token, idExists);
+    public UserService(UserRepository userRepository, AuthService authService,
+                       PasswordEncoderService passwordEncoderService, KeysRepository keysRepository) {
+        this.userRepository = userRepository;
+        this.authService = authService;
+        this.passwordEncoderService = passwordEncoderService;
+        this.keysRepository = keysRepository;
+        this.dummyPasswordHash = passwordEncoderService.encodePass(UUID.randomUUID().toString());
     }
 
-    public UserOffBoardResponse signOff(UserOffBoardRequest userOffBoardRequest){
-        try{
-            UserEntity userByUserId = userRepository.getUserByUserId(userOffBoardRequest.getUserId());
-            Keys keysByUserId = keysRepository.findByUserId(userOffBoardRequest.getUserId());
-            if (userByUserId == null) {
-                throw new UsernameNotFoundException("User not found");
-            }
-            userRepository.delete(userByUserId);
+    @Transactional
+    public UserOnboardResponse signUp(UserOnboardRequest request) {
+        String email = normalizeEmail(request.getEmail());
+        if (request.getPassword().getBytes(StandardCharsets.UTF_8).length > BCRYPT_MAX_BYTES) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "password must be at most 72 bytes");
+        }
+        if (userRepository.getUserByEmail(email).isPresent()) {
+            throw emailTaken();
+        }
 
-            return UserOffBoardResponse.builder()
-                    .userId(userOffBoardRequest.getUserId())
-                    .build();
+        KeyPair keyPair = generateUserRSAKey();
+        UserEntity user = UserEntity.builder()
+                .userId(UUID.randomUUID().toString())
+                .email(email)
+                .role(Role.USER)
+                .publicKey(Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded()))
+                .password(passwordEncoderService.encodePass(request.getPassword()))
+                .build();
+        try {
+            userRepository.saveAndFlush(user);
+        } catch (DataIntegrityViolationException e) { // lost a race with another signup
+            throw emailTaken();
         }
-        catch (Exception e){
-            log.error("Error occurred while offboarding user ", e);
-            return null;
+        keysRepository.save(Keys.builder()
+                .user(user)
+                .privateKey(Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded()))
+                .build());
+
+        return toResponse(user, authService.startSession(user));
+    }
+
+    public UserOnboardResponse login(UserLoginRequest request) {
+        Optional<UserEntity> user = userRepository.getUserByEmail(normalizeEmail(request.getEmail()));
+        // Always check a hash, so response time does not reveal whether the email is registered.
+        String hash = user.map(UserEntity::getPassword).orElse(dummyPasswordHash);
+        boolean matches = passwordEncoderService.matchPass(request.getPassword(), hash);
+        if (user.isEmpty() || !matches) {
+            throw new ApiException(HttpStatus.UNAUTHORIZED, "Invalid email or password");
         }
+        return toResponse(user.get(), authService.startSession(user.get()));
+    }
+
+    public boolean validateToken(String token) {
+        return authService.authenticateAccessToken(token).isPresent();
+    }
+
+    /** Also deletes the user's sessions and private key: their files become unrecoverable. */
+    @Transactional
+    public UserOffBoardResponse signOff(String userId) {
+        UserEntity user = userRepository.getUserByUserId(userId);
+        if (user == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "User not found");
+        }
+        userRepository.delete(user);
+        return UserOffBoardResponse.builder().userId(userId).build();
     }
 
     public List<UserDetailsResponse> getAllUsers() {
-        List<UserEntity> users = userRepository.getAllUsers();
-        return users.stream()
-                .map(userEntity ->
-                    UserDetailsResponse.builder()
-                            .userId(userEntity.getUserId())
-                            .email(userEntity.getEmail())
-                            .build()
-                ).toList();
+        return userRepository.getAllUsers().stream()
+                .map(user -> UserDetailsResponse.builder()
+                        .userId(user.getUserId())
+                        .email(user.getEmail())
+                        .build())
+                .toList();
     }
 
-    public Map<String, String> generateUserRSAKey() throws Exception {
+    static String normalizeEmail(String email) {
+        return email.trim().toLowerCase(Locale.ROOT);
+    }
 
-        try{
-            KeyPairGenerator keyPairGenerator = KeyPairGenerator.getInstance("RSA");
-            keyPairGenerator.initialize(2048);
-            KeyPair keyPair = keyPairGenerator.generateKeyPair();
+    private static ApiException emailTaken() {
+        return new ApiException(HttpStatus.CONFLICT, "Email is already registered");
+    }
 
-            String privateKey = Base64.getEncoder().encodeToString(keyPair.getPrivate().getEncoded());
-            String publicKey = Base64.getEncoder().encodeToString(keyPair.getPublic().getEncoded());
+    private static UserOnboardResponse toResponse(UserEntity user, AuthenticationResponse tokens) {
+        return UserOnboardResponse.builder()
+                .userId(user.getUserId())
+                .accessToken(tokens.getAccessToken())
+                .refreshToken(tokens.getRefreshToken())
+                .build();
+    }
 
-            return Map.of(
-                    "privateKey", privateKey,
-                    "publicKey", publicKey
-            );
-        } catch (Exception e) {
-            log.error("Error generating RSA key pair: {}", e.getMessage());
-            throw new Exception("Error generating RSA key pair", e);
+    private static KeyPair generateUserRSAKey() {
+        try {
+            KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+            generator.initialize(2048);
+            return generator.generateKeyPair();
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
         }
     }
 }

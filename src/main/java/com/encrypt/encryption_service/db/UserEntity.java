@@ -33,18 +33,26 @@ public class UserEntity implements UserDetails {
     @Column(name = "user_id", unique = true, nullable = false)
     private String userId;
 
+    @Column(unique = true)
     private String email;
 
+    // Null for accounts created before roles existed; treated as USER.
+    @Enumerated(EnumType.STRING)
+    @Column(columnDefinition = "varchar(20)")
+    private Role role;
+
     @Convert(converter = StringEncryptDecryptConverter.class)
+    @ToString.Exclude
     private String password;
 
     @Convert(converter = StringEncryptDecryptConverter.class)
     @Lob
+    @ToString.Exclude
     private String publicKey;
 
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
-        return Collections.singleton(new SimpleGrantedAuthority("ROLE_" + "USER"));
+        return Collections.singleton(new SimpleGrantedAuthority("ROLE_" + (role == null ? Role.USER : role)));
     }
 
     public PublicKey getPublicKey(){

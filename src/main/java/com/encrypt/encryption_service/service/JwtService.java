@@ -1,200 +1,90 @@
 package com.encrypt.encryption_service.service;
 
 import com.encrypt.encryption_service.config.AppConfig;
-import com.nimbusds.jwt.SignedJWT;
+import com.encrypt.encryption_service.db.UserEntity;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
-import lombok.extern.slf4j.Slf4j;
-import org.springframework.security.core.userdetails.UserDetails;
+import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
-import java.security.*;
-import java.security.spec.InvalidKeySpecException;
-import java.security.spec.PKCS8EncodedKeySpec;
-import java.security.spec.X509EncodedKeySpec;
-import java.util.Base64;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.PrivateKey;
+import java.security.PublicKey;
 import java.util.Date;
-import java.util.Map;
-import java.util.Objects;
-import java.util.function.Function;
+import java.util.HexFormat;
+import java.util.Optional;
+import java.util.UUID;
 
+/** Access and refresh tokens are signed with separate key pairs and are not interchangeable. */
 @Service
-@Slf4j
+@RequiredArgsConstructor
 public class JwtService {
 
-    public static final String HASH_ALGO = "SHA3-256";
+    private static final String HASH_ALGO = "SHA3-256";
+    private static final String TTYPE = "ttype";
+    private static final String ACCESS = "ACCESS";
+    private static final String REFRESH = "REFRESH";
+
     private final AppConfig appConfig;
 
-    public JwtService(AppConfig appConfig) {
-        this.appConfig = appConfig;
+    public String generateAccessToken(UserEntity user) {
+        return buildToken(user, ACCESS, appConfig.getAccessTokenExpiration(), appConfig.getAccessPrivateKey());
     }
 
-    //generate tokens
-    public String generateAccessToken(
-            Map<String, Object> extraClaims,
-            UserDetails userDetails
-    ) {
-        return buildAccessToken(extraClaims, userDetails, appConfig.getAccessTokenExpiration());
+    public String generateRefreshToken(UserEntity user) {
+        return buildToken(user, REFRESH, appConfig.getRefreshTokenExpiration(), appConfig.getRefreshPrivateKey());
     }
 
-    private String buildAccessToken(
-            Map<String, Object> extraClaims,
-            UserDetails userDetails,
-            long expiration
-    ) {
-        return Jwts
-                .builder()
-                .setClaims(extraClaims)
-                .setSubject(userDetails.getUsername())
-                .setIssuedAt(new Date(System.currentTimeMillis()))
-                .setExpiration(new Date(System.currentTimeMillis() + expiration))
-                .signWith(getPrivateKey(appConfig.getAccessPrivateKey()), SignatureAlgorithm.RS256)
+    private String buildToken(UserEntity user, String type, long expiration, PrivateKey key) {
+        Date now = new Date();
+        return Jwts.builder()
+                .claim(TTYPE, type)
+                .claim("userId", user.getUserId())
+                .claim("userEmail", user.getEmail())
+                .setSubject(user.getUserId())
+                // Without an id, two logins in the same second would produce identical tokens.
+                .setId(UUID.randomUUID().toString())
+                .setIssuedAt(now)
+                .setExpiration(new Date(now.getTime() + expiration))
+                .signWith(key, SignatureAlgorithm.RS256)
                 .compact();
     }
 
-    public String generateRefreshToken(
-            Map<String, Object> extraClaims,
-            UserDetails userDetails
-    ) {
-        return buildRefreshToken(extraClaims, userDetails, appConfig.getRefreshTokenExpiration());
+    /** @return the user id, or empty if the signature, expiry or token type is wrong */
+    public Optional<String> verifyAccessToken(String token) {
+        return verify(token, ACCESS, appConfig.getAccessPublicKey());
     }
 
-
-    private String buildRefreshToken(
-            Map<String, Object> extraClaims,
-            UserDetails userDetails,
-            long expiration
-    ) {
-        return Jwts
-                .builder()
-                .setClaims(extraClaims)
-                .setSubject(userDetails.getUsername())
-                .setIssuedAt(new Date(System.currentTimeMillis()))
-                .setExpiration(new Date(System.currentTimeMillis() + expiration))
-                .signWith(getPrivateKey(appConfig.getRefreshPrivateKey()), SignatureAlgorithm.RS256)
-                .compact();
+    /** @return the user id, or empty if the signature, expiry or token type is wrong */
+    public Optional<String> verifyRefreshToken(String token) {
+        return verify(token, REFRESH, appConfig.getRefreshPublicKey());
     }
 
-    private PrivateKey getPrivateKey(String privateKey) {
+    private Optional<String> verify(String token, String type, PublicKey key) {
         try {
-            KeyFactory kf = KeyFactory.getInstance("RSA");
-            PKCS8EncodedKeySpec keySpecPKCS8 = new PKCS8EncodedKeySpec(Base64.getDecoder().decode(privateKey));
-            return kf.generatePrivate(keySpecPKCS8);
-        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
-            log.error("Exception while retrieving private Key for signing JWT, ", e);
-        }
-        return null;
-    }
-
-    private PublicKey getPublicKey(String publicKey) {
-        try {
-            KeyFactory kf = KeyFactory.getInstance("RSA");
-            X509EncodedKeySpec keySpecX509 = new X509EncodedKeySpec(Base64.getDecoder().decode(publicKey));
-            return kf.generatePublic(keySpecX509);
-        } catch (NoSuchAlgorithmException | InvalidKeySpecException e) {
-            log.error("Exception while retrieving public Key for signing JWT, ", e);
-        }
-        return null;
-    }
-
-    public String extractAccessTokenSubject(String token) {
-        return extractClaim(token, Claims::getSubject);
-    }
-
-    private Date extractAccessTokenExpiration(String token) {
-        return extractClaim(token, Claims::getExpiration);
-    }
-
-    private <T> T extractClaim(String token, Function<Claims, T> claimsResolver) {
-        final Claims claims = extractAllClaims(token);
-        return claimsResolver.apply(claims);
-    }
-
-    public Object extractClaim(String token, String claimKey) {
-        final Claims claims = extractAllClaims(token);
-        return claims.get(claimKey);
-    }
-
-    public Claims extractAllClaims(String token) {
-
-        return Jwts.parserBuilder().setSigningKey(getPublicKey(appConfig.getAccessPublicKey())).build().parseClaimsJws(token).getBody();
-    }
-
-    public String extractRefreshTokenSubject(String token) {
-        return extractRefreshClaim(token, Claims::getSubject);
-    }
-
-    private Date extractRefreshTokenExpiration(String token) {
-        return extractRefreshClaim(token, Claims::getExpiration);
-    }
-
-
-    private <T> T extractRefreshClaim(String token, Function<Claims, T> claimsResolver) {
-        final Claims claims = extractAllRefreshClaims(token);
-        return claimsResolver.apply(claims);
-    }
-
-    public Claims extractAllRefreshClaims(String token) {
-        return Jwts.parserBuilder().setSigningKey(getPublicKey(appConfig.getRefreshPublicKey())).build().parseClaimsJws(token).getBody();
-    }
-
-
-    public boolean isValidAccessToken(String token, UserDetails userDetails) {
-        final String username = extractAccessTokenSubject(token);
-        return (username.equals(userDetails.getUsername())) && !isAccessTokenExpired(token);
-    }
-
-    public boolean isValidRefreshToken(String token, UserDetails userDetails) {
-        final String username = extractRefreshTokenSubject(token);
-        return (username.equals(userDetails.getUsername())) && !isRefreshTokenExpired(token);
-    }
-
-    public boolean isAccessTokenExpired(String token) {
-        try {
-            return extractAccessTokenExpiration(token).before(new Date());
-        } catch (Exception e) {
-            return true;
+            Claims claims = Jwts.parserBuilder()
+                    .setSigningKey(key)
+                    .require(TTYPE, type)
+                    .build()
+                    .parseClaimsJws(token)
+                    .getBody();
+            return Optional.ofNullable(claims.getSubject());
+        } catch (JwtException | IllegalArgumentException e) {
+            return Optional.empty();
         }
     }
 
-    private boolean isRefreshTokenExpired(String token) {
-        return extractRefreshTokenExpiration(token).before(new Date());
-    }
-
-    public String getHashedTokenValue(String token) throws Exception {
-        final MessageDigest digest;
+    /** Only hashes are stored, so a database leak does not expose usable tokens. */
+    public String getHashedTokenValue(String token) {
         try {
-            digest = MessageDigest.getInstance(HASH_ALGO);
+            byte[] hash = MessageDigest.getInstance(HASH_ALGO).digest(token.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(hash);
         } catch (NoSuchAlgorithmException e) {
-            log.error("Error while hashing token", e);
-            throw new Exception("Error while hashing token");
-        }
-        final byte[] hashbytes = digest.digest(
-                token.getBytes(StandardCharsets.UTF_8));
-        return bytesToHex(hashbytes);
-    }
-
-    private String bytesToHex(byte[] hash) {
-        StringBuilder hexString = new StringBuilder(2 * hash.length);
-        for (byte h : hash) {
-            String hex = Integer.toHexString(0xff & h);
-            if (hex.length() == 1)
-                hexString.append('0');
-            hexString.append(hex);
-        }
-        return hexString.toString();
-    }
-
-
-    public String extractTokenTypeFromToken(String authHeader) throws Exception {
-        try {
-            SignedJWT signedJWT = SignedJWT.parse(authHeader);
-            String ttype = signedJWT.getJWTClaimsSet().getStringClaim("ttype");
-            return Objects.requireNonNull(ttype);
-        } catch (Exception e) {
-            throw new Exception("Token is not valid");
+            throw new IllegalStateException(e);
         }
     }
 }

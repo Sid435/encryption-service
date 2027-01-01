@@ -35,3 +35,7 @@ build/
 ### VS Code ###
 .vscode/
 src/main/resources/keys
+*.pem
+
+### Local secrets ###
+.env

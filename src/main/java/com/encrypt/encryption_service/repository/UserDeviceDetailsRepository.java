@@ -7,7 +7,7 @@ import org.springframework.data.repository.query.Param;
 
 import java.util.Optional;
 
-public interface UserDeviceDetailsRepository extends JpaRepository<UserDeviceDetailsEntity, Integer> {
+public interface UserDeviceDetailsRepository extends JpaRepository<UserDeviceDetailsEntity, Long> {
 
     @Query("SELECT u FROM UserDeviceDetailsEntity u WHERE u.user.userId = :userId AND u.deviceToken = :deviceId")
     Optional<UserDeviceDetailsEntity> findByUserIdAndDeviceId(@Param("userId") String userId, @Param("deviceId") String deviceId);

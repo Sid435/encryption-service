@@ -20,14 +20,14 @@ public class EmailImpl implements EmailDao{
     private final JavaMailSender mailSender;
     private final EmailTemplate emailTemplate;
 
-    public void sendFileEmail(String fileName, byte[] file, String toEmail){
+    public boolean sendFileEmail(String fileName, byte[] file, String toEmail){
         EmailContent emailContent = emailTemplate.getFileEmailTemplate(Map.of("encryptedFileName", fileName));
-        sendEmail(toEmail, emailContent, fileName, file);
+        return sendEmail(toEmail, emailContent, fileName, file);
     }
 
 
     @Override
-    public void sendEmail(String toEmail, EmailContent emailContent, String attachmentName, byte[] attachment) {
+    public boolean sendEmail(String toEmail, EmailContent emailContent, String attachmentName, byte[] attachment) {
         MimeMessage mimeMessage = mailSender.createMimeMessage();
 
         try {
@@ -44,8 +44,10 @@ public class EmailImpl implements EmailDao{
 
             mailSender.send(mimeMessage);
             log.info("Email sent successfully to {}", toEmail);
+            return true;
         } catch (Exception e) {
             log.error("Error sending email to {}: {}", toEmail, e.getMessage(), e);
+            return false;
         }
     }
 }

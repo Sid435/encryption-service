@@ -5,63 +5,58 @@ server:
   shutdown: graceful
 
 spring:
+  application:
+    name: encryption-service
+
   mail:
-    host: smtp.gmail.com
-    port: 587
-    username: siddharthkumar435@gmail.com
-    password: qwjpriavwjoaajhe
+    host: ${MAIL_HOST:smtp.gmail.com}
+    port: ${MAIL_PORT:587}
+    username: ${MAIL_USERNAME}
+    password: ${MAIL_PASSWORD}
     properties:
       mail:
         smtp:
           auth: true
           starttls:
             enable: true
-  application:
-    name: encryption-service
+            required: true # never fall back to sending credentials in plain text
+          # Jakarta Mail waits forever by default, which would pin request threads
+          connectiontimeout: 5000
+          timeout: 10000
+          writetimeout: 10000
 
   datasource:
-    username: root
-    password: root@123
-    url: jdbc:mysql://127.0.0.1:3306/encryption_service
-    driver-class-name: com.mysql.cj.jdbc.Driver
+    username: ${DB_USERNAME}
+    password: ${DB_PASSWORD}
+    url: ${DB_URL:jdbc:mysql://127.0.0.1:3306/encryption_service}
 
   jpa:
     hibernate:
-      ddl-auto: update
-    show-sql: true
-    database-platform: org.hibernate.dialect.MySQL8Dialect
+      ddl-auto: ${DB_DDL_AUTO:update}
+    show-sql: false
+    open-in-view: false
 
+  servlet:
+    multipart:
+      max-file-size: ${MAX_FILE_SIZE:10MB}
+      max-request-size: ${MAX_REQUEST_SIZE:11MB}
+
+# KEYS_DIR may be a classpath: or file: location. Use file: outside local development,
+# so that private keys are not packaged into the jar.
 encryption:
   aes:
-    key: classpath:keys/aes-key.key
-  initialization: "19,11,31,-69,-52,-24,-30,109,-91,41,117,66"
-
-
-management:
-  endpoint:
-    health:
-      show-details: never
-      show-components: always
-
-  health:
-    discoveryComposite:
-      enabled: true
-
-  endpoints:
-    web:
-      exposure:
-        include: health
-
-
+    key: ${KEYS_DIR:classpath:keys}/aes-key.key
 
 application:
   security:
+    cors:
+      allowed-origins: ${CORS_ALLOWED_ORIGINS:} # comma separated; empty blocks cross-origin browsers
     jwt:
       access-token:
-        private-key: classpath:keys/access-private.pem
-        public-key: classpath:keys/access-public.pem
-        expiration: 900000 # in milliseconds (e.g., 15 minutes)
+        private-key: ${KEYS_DIR:classpath:keys}/access-private.pem
+        public-key: ${KEYS_DIR:classpath:keys}/access-public.pem
+        expiration: 900000 # in milliseconds (15 minutes)
       refresh-token:
-        private-key: classpath:keys/refresh-private.pem
-        public-key: classpath:keys/refresh-public.pem
-        expiration: 604800000 # in milliseconds (e.g., 7 days)
+        private-key: ${KEYS_DIR:classpath:keys}/refresh-private.pem
+        public-key: ${KEYS_DIR:classpath:keys}/refresh-public.pem
+        expiration: 604800000 # in milliseconds (7 days)

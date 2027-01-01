@@ -1,21 +1,32 @@
 package com.encrypt.encryption_service.controller;
 
+import com.encrypt.encryption_service.db.UserEntity;
+import com.encrypt.encryption_service.dto.request.TokenRequest;
+import com.encrypt.encryption_service.dto.request.UserLoginRequest;
 import com.encrypt.encryption_service.dto.request.UserOffBoardRequest;
 import com.encrypt.encryption_service.dto.request.UserOnboardRequest;
 import com.encrypt.encryption_service.dto.response.AppResponse;
+import com.encrypt.encryption_service.dto.response.AuthenticationResponse;
 import com.encrypt.encryption_service.dto.response.UserDetailsResponse;
 import com.encrypt.encryption_service.dto.response.UserOffBoardResponse;
 import com.encrypt.encryption_service.dto.response.UserOnboardResponse;
+import com.encrypt.encryption_service.exception.ApiException;
+import com.encrypt.encryption_service.service.AuthService;
 import com.encrypt.encryption_service.service.UserService;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.security.core.userdetails.UsernameNotFoundException;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 @RestController
 @RequestMapping("/user")
@@ -23,39 +34,48 @@ import java.util.Map;
 public class UserController {
 
     private final UserService userService;
+    private final AuthService authService;
 
-    @PostMapping(value = "/signup", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<AppResponse<UserOnboardResponse>> userOnboard(@RequestBody UserOnboardRequest userOnboardRequest) throws Exception {
-        AppResponse<UserOnboardResponse> appResponse = AppResponse.<UserOnboardResponse>builder()
-                .data(userService.signIn(userOnboardRequest))
-                .status(HttpStatus.OK.value())
-                .build();
-        return new ResponseEntity<>(appResponse, HttpStatus.OK);
+    @PostMapping("/signup")
+    public AppResponse<UserOnboardResponse> signUp(@Valid @RequestBody UserOnboardRequest request) {
+        return AppResponse.ok(userService.signUp(request));
     }
 
+    @PostMapping("/login")
+    public AppResponse<UserOnboardResponse> login(@Valid @RequestBody UserLoginRequest request) {
+        return AppResponse.ok(userService.login(request));
+    }
+
+    @PostMapping("/refresh")
+    public AppResponse<AuthenticationResponse> refresh(@Valid @RequestBody TokenRequest request) {
+        return AppResponse.ok(authService.refresh(request.getToken()));
+    }
+
+    @PostMapping("/logout")
+    public AppResponse<Void> logout(@AuthenticationPrincipal UserEntity user, Authentication authentication) {
+        authService.logout(user.getUserId(), (String) authentication.getCredentials());
+        return AppResponse.ok(null);
+    }
+
+    /** Deletes the caller's own account. The body is optional; a userId in it must match. */
     @DeleteMapping("/delete")
-    public ResponseEntity<AppResponse<UserOffBoardResponse>> userOffboarded(@RequestBody UserOffBoardRequest userOffBoardRequest) throws UsernameNotFoundException {
-        AppResponse<UserOffBoardResponse> appResponse = AppResponse.<UserOffBoardResponse>builder()
-                .data(userService.signOff(userOffBoardRequest))
-                .status(HttpStatus.OK.value())
-                .build();
-        return new ResponseEntity<>(appResponse, HttpStatus.OK);
+    public AppResponse<UserOffBoardResponse> signOff(
+            @AuthenticationPrincipal UserEntity user,
+            @RequestBody(required = false) UserOffBoardRequest request) {
+        if (request != null && request.getUserId() != null && !request.getUserId().equals(user.getUserId())) {
+            throw new ApiException(HttpStatus.FORBIDDEN, "You can only delete your own account");
+        }
+        return AppResponse.ok(userService.signOff(user.getUserId()));
     }
 
     @GetMapping("/")
-    public ResponseEntity<AppResponse<List<UserDetailsResponse>>> getAllUser(){
-        AppResponse<List<UserDetailsResponse>> appResponse = AppResponse.<List<UserDetailsResponse>>builder()
-                .data(userService.getAllUsers())
-                .status(HttpStatus.OK.value())
-                .build();
-
-        return new ResponseEntity<>(appResponse, HttpStatus.OK);
+    @PreAuthorize("hasRole('ADMIN')")
+    public AppResponse<List<UserDetailsResponse>> getAllUsers() {
+        return AppResponse.ok(userService.getAllUsers());
     }
 
-
-    @PostMapping(value = "/token/validate", consumes = "application/json")
-    public ResponseEntity<AppResponse<Boolean>> validateToken(@RequestBody Map<String, Object> data) {
-        AppResponse<Boolean> venuResponse = AppResponse.<Boolean>builder().status(HttpStatus.OK.value()).data(userService.validateToken(data.get("token").toString())).build();
-        return new ResponseEntity<>(venuResponse, HttpStatus.OK);
+    @PostMapping("/token/validate")
+    public AppResponse<Boolean> validateToken(@Valid @RequestBody TokenRequest request) {
+        return AppResponse.ok(userService.validateToken(request.getToken()));
     }
 }

@@ -2,23 +2,23 @@ package com.encrypt.encryption_service.service;
 
 import com.encrypt.encryption_service.db.Keys;
 import com.encrypt.encryption_service.db.UserEntity;
-import com.encrypt.encryption_service.dto.request.FileDecodeRequest;
 import com.encrypt.encryption_service.dto.response.FileDecodeResponse;
 import com.encrypt.encryption_service.dto.response.FileEncodeResponse;
+import com.encrypt.encryption_service.exception.ApiException;
 import com.encrypt.encryption_service.repository.KeysRepository;
 import com.encrypt.encryption_service.repository.UserRepository;
 import com.encrypt.encryption_service.service.email_service.EmailImpl;
 import com.encrypt.encryption_service.service.encrypt_decrypt.Crypt;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.security.PrivateKey;
-import java.security.PublicKey;
+import java.io.IOException;
+import java.security.GeneralSecurityException;
 import java.util.Base64;
-import java.util.Optional;
 
 @Service
 @Slf4j
@@ -29,63 +29,49 @@ public class FileService {
     private final Crypt crypt;
     private final EmailImpl emailDao;
 
-    public FileEncodeResponse encodeFile(String receiverEmail,MultipartFile file) {
-        try{
-            log.info("Fetching intended user details");
-            if(receiverEmail == null || receiverEmail.isBlank()){
-                throw new Exception("User Details Invalid");
-            }
-            Optional<UserEntity> user = userRepository.getUserByEmail(receiverEmail);
-            if(user.isEmpty()){
-                throw new Exception("User not present");
-            }
-            PublicKey publicKey = user.get().getPublicKey();
-            if(file.isEmpty()) {
-                throw new Exception("File not present");
-            }
-            byte[] fileByte = crypt.encrypt(file.getBytes(), publicKey);
-            String fileBytes = Base64.getEncoder().encodeToString(fileByte);
+    public FileEncodeResponse encodeFile(String receiverEmail, MultipartFile file)
+            throws IOException, GeneralSecurityException {
+        requireContent(file);
+        UserEntity receiver = userRepository.getUserByEmail(UserService.normalizeEmail(receiverEmail))
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Receiver is not registered"));
 
-            emailDao.sendFileEmail(file.getName(), fileByte, receiverEmail);
+        byte[] encrypted = crypt.encrypt(file.getBytes(), receiver.getPublicKey());
+        boolean emailSent = emailDao.sendFileEmail(attachmentName(file), encrypted, receiver.getEmail());
 
-            return FileEncodeResponse.builder()
-                    .receiverEmail(user.get().getEmail())
-                    .fileEncode(fileBytes).build();
-        }
-        catch (Exception e){
-            log.info(e.getMessage());
-            return null;
-        }
+        return FileEncodeResponse.builder()
+                .receiverEmail(receiver.getEmail())
+                .fileEncode(Base64.getEncoder().encodeToString(encrypted))
+                .emailSent(emailSent)
+                .build();
     }
 
-    public FileDecodeResponse decryptFile(String userId, MultipartFile file) {
-        if (userId == null || userId.isBlank()) {
-            throw new IllegalArgumentException("Invalid user ID");
-        }
-
-        Keys keysOpt = keysRepository.findByUserId(userId);
-        if (keysOpt == null) {
-            throw new IllegalArgumentException("User not present");
-        }
-
-        if (file == null || file.isEmpty()) {
-            throw new IllegalArgumentException("File not present");
-        }
-
+    /** @param userId must be the authenticated user: this selects the private key */
+    public FileDecodeResponse decryptFile(String userId, MultipartFile file) throws IOException {
+        requireContent(file);
+        Keys keys = keysRepository.findFirstByUser_UserIdOrderByIdAsc(userId)
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "No key found for this user"));
         try {
-            PrivateKey privateKey = keysOpt.getPrivateKey();
-
-            byte[] decryptedContent = crypt.decrypt(file.getBytes(), privateKey);
-
+            byte[] decrypted = crypt.decrypt(file.getBytes(), keys.getPrivateKey());
             return FileDecodeResponse.builder()
-                    .decodeFile(new ByteArrayResource(decryptedContent))
+                    .decodeFile(Base64.getEncoder().encodeToString(decrypted))
                     .build();
-
-        } catch (Exception e) {
-            log.error("Failed to decrypt file: {}", e.getMessage(), e);
-            throw new RuntimeException("File decryption failed");
+        } catch (GeneralSecurityException e) {
+            log.warn("File decryption failed: {}", e.getClass().getSimpleName());
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "File could not be decrypted: it is damaged or was encrypted for someone else");
         }
     }
 
+    private static void requireContent(MultipartFile file) {
+        if (file.isEmpty()) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "File is empty");
+        }
+    }
 
+    /** The client controls the original name, so drop any path and control characters. */
+    private static String attachmentName(MultipartFile file) {
+        String name = file.getOriginalFilename() == null ? "" : file.getOriginalFilename();
+        name = StringUtils.getFilename(name.replace('\\', '/')).replaceAll("\\p{Cntrl}", "");
+        return name.isBlank() ? "file" : name;
+    }
 }

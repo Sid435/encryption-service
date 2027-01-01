@@ -1,14 +1,15 @@
 package com.encrypt.encryption_service.service.encrypt_decrypt;
 
-import javax.crypto.BadPaddingException;
-import javax.crypto.IllegalBlockSizeException;
-import javax.crypto.NoSuchPaddingException;
-import java.security.InvalidKeyException;
-import java.security.NoSuchAlgorithmException;
+import java.security.GeneralSecurityException;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 
 public interface Crypt {
-    byte[] encrypt(byte[] file, PublicKey key) throws NoSuchPaddingException, NoSuchAlgorithmException, InvalidKeyException, IllegalBlockSizeException, BadPaddingException;
-    byte[] decrypt(byte[] file, PrivateKey key) throws NoSuchPaddingException, NoSuchAlgorithmException, IllegalBlockSizeException, BadPaddingException, InvalidKeyException;
+    byte[] encrypt(byte[] file, PublicKey key) throws GeneralSecurityException;
+
+    /**
+     * @throws GeneralSecurityException if the data is malformed, was tampered with, or was
+     *                                  encrypted for a different key
+     */
+    byte[] decrypt(byte[] file, PrivateKey key) throws GeneralSecurityException;
 }

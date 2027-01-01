@@ -14,4 +14,8 @@ public class AppResponse<T> {
     private T data;
     private int status;
     private String error;
+
+    public static <T> AppResponse<T> ok(T data) {
+        return AppResponse.<T>builder().data(data).status(200).build();
+    }
 }

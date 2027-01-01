@@ -7,5 +7,6 @@ import lombok.Data;
 @Data
 public class FileEncodeResponse {
     private String receiverEmail;
-    private String fileEncode; // This is the encrypted file
+    private String fileEncode; // The encrypted file, base64 encoded
+    private boolean emailSent;
 }

@@ -30,6 +30,7 @@ public class Keys {
 
     @Convert(converter = StringEncryptDecryptConverter.class)
     @Lob
+    @ToString.Exclude
     String privateKey;
 
     public PrivateKey getPrivateKey() {
